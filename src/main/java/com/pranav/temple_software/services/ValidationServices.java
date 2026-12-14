@@ -66,18 +66,26 @@ public class ValidationServices {
 
 	// --- CENTRALIZED VALIDATION METHOD (Used by all modules) ---
 	public String validateTransaction(String phoneNumber, double currentAmount, String paymentMode, String panNumber) {
-		// 1. Validate Phone (Basic)
-		if (phoneNumber == null || phoneNumber.length() != 10) {
-			return null; // Skip complex checks if phone is invalid (handled elsewhere)
-		}
+		// 1. Normalize the phone. Only a valid 10-digit number can be matched
+		// against today's receipts, and most receipts have no phone number at
+		// all. The cumulative checks below can therefore run only when a valid
+		// phone is present - but the per-transaction cash limit in step 3 must
+		// apply regardless of phone. Previously an invalid/blank phone returned
+		// here and skipped every check, which let cash payments over 2000
+		// through on Karyakrama receipts 20, 27 and 29 (all blank phone).
+		String digitsOnly = phoneNumber == null ? "" : phoneNumber.replaceAll("\\D", "");
+		boolean hasValidPhone = digitsOnly.length() == 10;
 
-		// 2. Get Today's History
-		double pastCashTotal = devoteeRepository.getTodaysCashTotalByPhone(phoneNumber);
-		double totalCashExposure = pastCashTotal + (paymentMode.equalsIgnoreCase("Cash") ? currentAmount : 0);
+		// 2. Get Today's History (0 when the phone cannot be matched, so a
+		// single cash payment over 2000 is still caught by step 3)
+		double pastCashTotal = hasValidPhone ? devoteeRepository.getTodaysCashTotalByPhone(digitsOnly) : 0.0;
+		boolean isCash = "Cash".equalsIgnoreCase(paymentMode);
+		double totalCashExposure = pastCashTotal + (isCash ? currentAmount : 0);
 		double totalDailyValue = pastCashTotal + currentAmount;
 
-		// 3. Rule: No Cash > 2000 (Daily Cumulative)
-		if (paymentMode.equalsIgnoreCase("Cash") && totalCashExposure > 2000) {
+		// 3. Rule: No Cash > 2000 (Daily Cumulative, or a single payment over
+		// 2000 when there is no phone-matched history). Exactly 2000 is allowed.
+		if (isCash && totalCashExposure > 2000) {
 			return String.format(
 					"Cash Limit Exceeded!\n\n" +
 							"Past Cash Today: ₹%.2f\n" +
@@ -89,8 +97,11 @@ public class ValidationServices {
 			);
 		}
 
-		// 4. Rule: PAN Mandatory if Daily Total > 2000
-		if (totalDailyValue > 2000) {
+		// 4. Rule: PAN Mandatory if Daily Total > 2000. This needs a valid
+		// phone to attribute today's other receipts to the same devotee, so
+		// it is skipped when no valid phone is present (step 3 above has
+		// already blocked a single cash payment over 2000 in that case).
+		if (hasValidPhone && totalDailyValue > 2000) {
 			if (panNumber == null || panNumber.trim().isEmpty()) {
 				return String.format(
 						"PAN Required!\n\n" +
