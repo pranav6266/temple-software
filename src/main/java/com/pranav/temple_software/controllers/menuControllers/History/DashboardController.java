@@ -2,6 +2,7 @@
 		package com.pranav.temple_software.controllers.menuControllers.History;
 
 import com.pranav.temple_software.models.DashboardStats;
+import com.pranav.temple_software.models.PoojaDevoteeDetail;
 import com.pranav.temple_software.repositories.DashboardRepository;
 import javafx.collections.FXCollections;
 import javafx.concurrent.Task;
@@ -44,6 +45,7 @@ public class DashboardController {
 	@FXML private Label totalRecordsLabel;
 	@FXML private Label totalAmountLabel;
 	@FXML private ProgressIndicator progressIndicator;
+	@FXML private Button viewDevoteesButton;
 
 	private String typeValue;
 	private String itemValue;
@@ -65,7 +67,18 @@ public class DashboardController {
 	public void initialize() {
 		clearAllFiltersAndRunReport();
 		setupTableColumns();
+		setupDevoteeDrillDown();
 		generateReport();
+	}
+
+	private void setupDevoteeDrillDown() {
+		dashboardTable.getSelectionModel().selectedItemProperty().addListener((obs, oldValue, newValue) ->
+				viewDevoteesButton.setDisable(newValue == null));
+		dashboardTable.setOnMouseClicked(event -> {
+			if (event.getClickCount() == 2 && dashboardTable.getSelectionModel().getSelectedItem() != null) {
+				handleViewDevotees();
+			}
+		});
 	}
 
 	@FXML
@@ -170,6 +183,67 @@ public class DashboardController {
 		} catch (IOException e) {
 			logger.error("Failed to open filter window", e);
 			showAlert("Error", "Failed to open filter window: " + e.getMessage());
+		}
+	}
+
+	@FXML
+	private void handleViewDevotees() {
+		DashboardStats selected = dashboardTable.getSelectionModel().getSelectedItem();
+		if (selected == null) {
+			showAlert("No Selection", "Please select a row first to view its devotees.");
+			return;
+		}
+
+		String itemName = selected.getItemName();
+		List<PoojaDevoteeDetail> details;
+		String typeLabel;
+		switch (selected.getItemType()) {
+			case "SEVA" -> {
+				typeLabel = "ಸೇವೆ";
+				details = dashboardRepository.getSevaDevoteeDetails(fromDateValue, toDateValue, paymentModeValue,
+						getIdFromName(itemName, dashboardRepository.getAllSevaNames()));
+			}
+			case "VISHESHA_POOJA" -> {
+				typeLabel = "ವಿಶೇಷ ಪೂಜೆ";
+				details = dashboardRepository.getVisheshaPoojaDevoteeDetails(fromDateValue, toDateValue, paymentModeValue,
+						getIdFromName(itemName, dashboardRepository.getAllVisheshaPoojaNames()));
+			}
+			case "DONATION" -> {
+				typeLabel = "ದೇಣಿಗೆ";
+				details = dashboardRepository.getDonationDevoteeDetails(fromDateValue, toDateValue, paymentModeValue,
+						getIdFromName(itemName, dashboardRepository.getAllDonationNames()));
+			}
+			case "KARYAKRAMA" -> {
+				typeLabel = "ಕಾರ್ಯಕ್ರಮ";
+				details = dashboardRepository.getKaryakramaDevoteeDetails(fromDateValue, toDateValue, paymentModeValue,
+						getIdFromName(itemName, dashboardRepository.getAllKaryakramaNames()));
+			}
+			case "SHASHWATHA_POOJA" -> {
+				// Shashwatha statistics are grouped by devotee, so the clicked
+				// row's name is the devotee to list receipts for.
+				typeLabel = "ಶಾಶ್ವತ ಪೂಜೆ";
+				details = dashboardRepository.getShashwathaPoojaDevoteeDetails(fromDateValue, toDateValue, itemName);
+			}
+			default -> {
+				showAlert("Unsupported Type", "Devotee details are not available for type: " + selected.getItemType());
+				return;
+			}
+		}
+
+		try {
+			FXMLLoader loader = new FXMLLoader(getClass().getResource("/fxml/MenuViews/DashboardView/DevoteeDetailView.fxml"));
+			Stage stage = new Stage();
+			stage.setTitle("ಭಕ್ತರ ಪಟ್ಟಿ - " + itemName);
+			stage.initModality(Modality.WINDOW_MODAL);
+			stage.initOwner(dashboardTable.getScene().getWindow());
+			stage.setResizable(false);
+			stage.setScene(new Scene(loader.load()));
+			DevoteeDetailController detailController = loader.getController();
+			detailController.setDetailData(itemName, typeLabel, fromDateValue, toDateValue, paymentModeValue, details);
+			stage.showAndWait();
+		} catch (IOException e) {
+			logger.error("Failed to open devotee details for '{}'", itemName, e);
+			showAlert("Error", "Failed to open devotee details: " + e.getMessage());
 		}
 	}
 
