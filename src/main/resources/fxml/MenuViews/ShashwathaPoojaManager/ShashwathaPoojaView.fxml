@@ -48,7 +48,7 @@
                     <Label styleClass="popup-field-label" text="PAN ಸಂಖ್ಯೆ:" GridPane.columnIndex="0" GridPane.rowIndex="3" />
                     <TextField fx:id="panNumberField" maxWidth="Infinity" promptText="PAN ಸಂಖ್ಯೆ ನಮೂದಿಸಿ" styleClass="popup-text-field" GridPane.columnIndex="1" GridPane.rowIndex="3" />
                     <Label styleClass="popup-field-label" text="ಪೂಜಾ ಮೊತ್ತ:" GridPane.columnIndex="2" GridPane.rowIndex="3" />
-                    <Label fx:id="amountLabel" maxWidth="Infinity" styleClass="amount-display-label" text="₹1000.00" GridPane.columnIndex="3" GridPane.rowIndex="3" />
+                    <TextField fx:id="amountField" maxWidth="Infinity" promptText="ಮೊತ್ತ ನಮೂದಿಸಿ (₹)" styleClass="popup-text-field" GridPane.columnIndex="3" GridPane.rowIndex="3" />
 
                     <Label styleClass="popup-field-label" text="ವಿಳಾಸ:" GridPane.columnIndex="0" GridPane.rowIndex="4" GridPane.valignment="TOP" />
                     <TextArea fx:id="addressField" prefRowCount="2" promptText="ವಿಳಾಸವನ್ನು ನಮೂದಿಸಿ" styleClass="popup-text-field" GridPane.columnIndex="1" GridPane.columnSpan="3" GridPane.rowIndex="4" />

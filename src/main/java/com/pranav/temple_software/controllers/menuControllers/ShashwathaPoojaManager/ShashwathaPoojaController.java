@@ -34,7 +34,7 @@ public class ShashwathaPoojaController {
 	@FXML private ComboBox<String> nakshatraComboBox;
 	@FXML private TextArea addressField;
 	@FXML private TextField panNumberField;
-	@FXML private Label amountLabel;
+	@FXML private TextField amountField;
 	@FXML private RadioButton cashRadio;
 	@FXML private RadioButton onlineRadio;
 	@FXML private Button saveButton;
@@ -44,7 +44,8 @@ public class ShashwathaPoojaController {
 	private ReceiptPrinter receiptPrinter;
 	private final DevoteeRepository devoteeRepository = new DevoteeRepository();
 	private final CredentialsRepository credentialsRepository = new CredentialsRepository();
-	private double currentPoojaAmount = 1000.0;
+	private double minimumAmount = 1000.0;
+	private double enteredAmount = 0.0;
 
 	// --- NEW FIELDS for 2-way Rashi/Nakshatra binding ---
 	private final Map<String, List<String>> rashiToNakshatraMap = new HashMap<>();
@@ -92,19 +93,25 @@ public class ShashwathaPoojaController {
 			change.setText(change.getText().toUpperCase());
 			return change;
 		}));
-		loadAndDisplayAmount();
-	}
-
-	private void loadAndDisplayAmount() {
-		Optional<String> amountOpt = credentialsRepository.getCredential("SHASHWATHA_POOJA_PRICE");
-		amountOpt.ifPresent(s -> {
-			try {
-				currentPoojaAmount = Double.parseDouble(s);
-			} catch (NumberFormatException e) {
-				System.err.println("Could not parse Shashwatha Pooja price from DB, using default.");
+		amountField.textProperty().addListener((_, oldValue, newValue) -> {
+			if (newValue != null && !newValue.matches("\\d*(\\.\\d*)?")) {
+				amountField.setText(oldValue);
 			}
 		});
-		amountLabel.setText(String.format("₹%.2f", currentPoojaAmount));
+		loadMinimumAmount();
+	}
+
+	private void loadMinimumAmount() {
+		Optional<String> amountOpt = credentialsRepository.getCredential("SHASHWATHA_POOJA_MIN_AMOUNT");
+		amountOpt.ifPresent(s -> {
+			try {
+				minimumAmount = Double.parseDouble(s);
+			} catch (NumberFormatException e) {
+				System.err.println("Could not parse Shashwatha Pooja minimum amount from DB, using default.");
+			}
+		});
+		amountField.setText(String.format("%.2f", minimumAmount));
+		amountField.setPromptText("ಕನಿಷ್ಠ ₹" + String.format("%.2f", minimumAmount));
 	}
 
 	private void setupPhoneNumberListener() {
@@ -171,7 +178,7 @@ public class ShashwathaPoojaController {
 		// --- CENTRALIZED VALIDATION CHECK ---
 		String errorMsg = validationServices.validateTransaction(
 				contactField.getText(),
-				currentPoojaAmount,
+				enteredAmount,
 				paymentMode,
 				panNumberField.getText()
 		);
@@ -195,7 +202,7 @@ public class ShashwathaPoojaController {
 		ShashwathaPoojaReceipt tempReceipt = new ShashwathaPoojaReceipt(
 				predictedReceiptNo, devoteeNameField.getText(), contactField.getText(), addressField.getText(),
 				panNumberField.getText(), finalRashi, finalNakshatra,
-				receiptDatePicker.getValue(), poojaDateField.getText(), currentPoojaAmount, paymentMode
+				receiptDatePicker.getValue(), poojaDateField.getText(), enteredAmount, paymentMode
 		);
 
 		// 2. Define Lazy Save Action
@@ -241,6 +248,17 @@ public class ShashwathaPoojaController {
 		}
 		if (!cashRadio.isSelected() && !onlineRadio.isSelected()) {
 			showAlert(Alert.AlertType.WARNING, "Validation Error", "Please select a payment method.");
+			return false;
+		}
+		try {
+			enteredAmount = Double.parseDouble(amountField.getText().trim());
+		} catch (Exception e) {
+			showAlert(Alert.AlertType.WARNING, "Validation Error", "Please enter a valid pooja amount.");
+			return false;
+		}
+		if (enteredAmount < minimumAmount) {
+			showAlert(Alert.AlertType.WARNING, "Validation Error",
+					String.format("Pooja amount must be at least ₹%.2f.", minimumAmount));
 			return false;
 		}
 		String pan = panNumberField.getText();

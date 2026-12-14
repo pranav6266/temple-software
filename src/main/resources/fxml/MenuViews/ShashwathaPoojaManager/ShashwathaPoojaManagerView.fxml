@@ -15,8 +15,8 @@
         <VBox alignment="CENTER" spacing="20.0" styleClass="popup-content">
             <Label fx:id="statusLabel" style="-fx-font-weight: bold;" />
             <HBox alignment="CENTER_LEFT" spacing="10.0">
-                <Label styleClass="popup-field-label" text="ಪ್ರಸ್ತುತ ಮೊತ್ತ (₹):" />
-                <TextField fx:id="amountField" promptText="Enter new amount" styleClass="popup-text-field" HBox.hgrow="ALWAYS" />
+                <Label styleClass="popup-field-label" text="ಕನಿಷ್ಠ ಮೊತ್ತ (₹):" />
+                <TextField fx:id="amountField" promptText="Enter minimum amount" styleClass="popup-text-field" HBox.hgrow="ALWAYS" />
             </HBox>
         </VBox>
     </center>

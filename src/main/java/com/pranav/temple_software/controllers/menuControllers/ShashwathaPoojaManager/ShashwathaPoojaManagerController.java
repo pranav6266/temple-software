@@ -23,11 +23,11 @@ public class ShashwathaPoojaManagerController {
 	@FXML private Button cancelButton;
 
 	private final CredentialsRepository credentialsRepository = new CredentialsRepository();
-	private static final String PRICE_KEY = "SHASHWATHA_POOJA_PRICE";
+	private static final String MINIMUM_KEY = "SHASHWATHA_POOJA_MIN_AMOUNT";
 
 	@FXML
 	public void initialize() {
-		Optional<String> currentAmountOpt = credentialsRepository.getCredential(PRICE_KEY);
+		Optional<String> currentAmountOpt = credentialsRepository.getCredential(MINIMUM_KEY);
 		currentAmountOpt.ifPresent(amount -> amountField.setText(amount));
 		amountField.textProperty().addListener((_, oldValue, newValue) -> {
 			if (!newValue.matches("\\d*(\\.\\d*)?")) {
@@ -46,11 +46,11 @@ public class ShashwathaPoojaManagerController {
 
 		try {
 			double newAmount = Double.parseDouble(newAmountStr);
-			if (newAmount < 0) {
-				showStatus("Amount cannot be negative.", true);
+			if (newAmount <= 0) {
+				showStatus("Minimum amount must be greater than zero.", true);
 				return;
 			}
-			boolean success = credentialsRepository.updateCredential(PRICE_KEY, String.format("%.2f", newAmount));
+			boolean success = credentialsRepository.updateCredential(MINIMUM_KEY, String.format("%.2f", newAmount));
 			if (success) {
 				showStatus("Price updated successfully!", false);
 				PauseTransition delay = new PauseTransition(Duration.seconds(1.5));
