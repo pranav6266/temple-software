@@ -102,38 +102,82 @@ public class DonationReceiptRepository {
 		return 0;
 	}
 
+	// Receipt numbers are allocated explicitly as MAX(id)+1 serialized by
+	// DatabaseManager.RECEIPT_SAVE_LOCK held across allocation through commit inside this save's own transaction, NOT from the identity
+	// sequence, so a failed save consumes no number (see SevaReceiptRepository).
+	private static int allocateNextReceiptNumber(Connection conn, String table, String column) throws SQLException {
+		// No LOCK TABLE: H2 2.x removed that syntax. Callers serialize the whole
+		// save (allocation through commit) on DatabaseManager.RECEIPT_SAVE_LOCK.
+		try (Statement stmt = conn.createStatement();
+		     ResultSet rs = stmt.executeQuery("SELECT COALESCE(MAX(" + column + "), 0) + 1 FROM " + table)) {
+			rs.next();
+			return rs.getInt(1);
+		}
+	}
+
 	public int saveDonationReceipt(String name, String phone, String address, String panNumber,
 	                               String rashi, String nakshatra, LocalDate date,
 	                               String donationName, double amount, String paymentMode) {
-		String sql = "INSERT INTO DonationReceipts (devotee_name, phone_number, " +
-				"address, pan_number, rashi, nakshatra, seva_date, donation_name, donation_amount, payment_mode) " +
-				"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-		int generatedId = -1;
-		try (Connection conn = getConnection();
-		     PreparedStatement pstmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-			pstmt.setString(1, name);
-			pstmt.setString(2, phone);
-			pstmt.setString(3, address);
-			pstmt.setString(4, panNumber);
-			pstmt.setString(5, rashi);
-			pstmt.setString(6, nakshatra);
-			pstmt.setDate(7, java.sql.Date.valueOf(date));
-			pstmt.setString(8, donationName);
-			pstmt.setDouble(9, amount);
-			pstmt.setString(10, paymentMode);
+		synchronized (DatabaseManager.RECEIPT_SAVE_LOCK) {
+			return saveDonationReceiptTx(name, phone, address, panNumber, rashi, nakshatra, date, donationName, amount, paymentMode);
+		}
+	}
 
-			int affectedRows = pstmt.executeUpdate();
-			if (affectedRows > 0) {
-				try (ResultSet generatedKeys = pstmt.getGeneratedKeys()) {
-					if (generatedKeys.next()) {
-						generatedId = generatedKeys.getInt(1);
-					}
+	private int saveDonationReceiptTx(String name, String phone, String address, String panNumber,
+	                               String rashi, String nakshatra, LocalDate date,
+	                               String donationName, double amount, String paymentMode) {
+		String sql = "INSERT INTO DonationReceipts (donation_receipt_id, devotee_name, phone_number, " +
+				"address, pan_number, rashi, nakshatra, seva_date, donation_name, donation_amount, payment_mode) " +
+				"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+		Connection conn = null;
+		int receiptNumber = -1;
+		try {
+			conn = getConnection();
+			conn.setAutoCommit(false);
+			receiptNumber = allocateNextReceiptNumber(conn, "DonationReceipts", "donation_receipt_id");
+			logger.info("Donation receipt number {} allocated (MAX+1, serialized by RECEIPT_SAVE_LOCK); saving for devotee '{}', donation '{}', amount {}, mode {}",
+					receiptNumber, name, donationName, amount, paymentMode);
+			try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
+				pstmt.setInt(1, receiptNumber);
+				pstmt.setString(2, name);
+				pstmt.setString(3, phone);
+				pstmt.setString(4, address);
+				pstmt.setString(5, panNumber);
+				pstmt.setString(6, rashi);
+				pstmt.setString(7, nakshatra);
+				pstmt.setDate(8, java.sql.Date.valueOf(date));
+				pstmt.setString(9, donationName);
+				pstmt.setDouble(10, amount);
+				pstmt.setString(11, paymentMode);
+
+				int affectedRows = pstmt.executeUpdate();
+				if (affectedRows > 0) {
+					conn.commit();
+					logger.info("Donation receipt {} committed successfully", receiptNumber);
+					return receiptNumber;
 				}
+				conn.rollback();
+				logger.warn("Donation insert for receipt number {} affected 0 rows; rolled back, number {} NOT consumed and will be reused by the next successful save",
+						receiptNumber, receiptNumber);
+				return -1;
 			}
 		} catch (SQLException e) {
-			logger.error("Error inserting donation receipt", e);
+			if (conn != null) {
+				try { conn.rollback(); } catch (SQLException ex) { /* Log rollback failure below via original */ }
+			}
+			if (receiptNumber > 0) {
+				logger.error("Donation receipt save FAILED (number {} had been allocated); transaction rolled back, number {} NOT consumed and will be reused by the next successful save. Devotee '{}', donation '{}', amount {}, mode {}. Reason: {}",
+						receiptNumber, receiptNumber, name, donationName, amount, paymentMode, e.getMessage(), e);
+			} else {
+				logger.error("Donation receipt save FAILED before a receipt number was allocated; no number consumed. Devotee '{}', donation '{}', amount {}, mode {}. Reason: {}",
+						name, donationName, amount, paymentMode, e.getMessage(), e);
+			}
 			return -1;
+		} finally {
+			if (conn != null) {
+				try { conn.setAutoCommit(true); } catch (SQLException e) { /* Pool reset will handle on close */ }
+				try { conn.close(); } catch (SQLException e) { /* Nothing useful left to do */ }
+			}
 		}
-		return generatedId;
 	}
 }

@@ -4,6 +4,8 @@ import com.pranav.temple_software.controllers.MainController;
 import com.pranav.temple_software.models.SevaEntry;
 import com.pranav.temple_software.models.SevaReceiptData;
 import com.pranav.temple_software.utils.DatabaseManager;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 
@@ -17,6 +19,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 public class ReceiptServices {
+	private static final Logger logger = LoggerFactory.getLogger(ReceiptServices.class);
 	private final MainController controller;
 
 	public ReceiptServices(MainController controller) {
@@ -100,6 +103,9 @@ public class ReceiptServices {
 
 		// 1. Define Lazy Save Action
 		Supplier<Integer> lazySaveAction = () -> {
+			// Hold the save lock across allocation through commit so the explicit
+			// MAX+1 number cannot race another save (the repository re-enters it).
+			synchronized (DatabaseManager.RECEIPT_SAVE_LOCK) {
 			int actualSavedId = -1;
 			Connection conn = null;
 			try {
@@ -115,22 +121,34 @@ public class ReceiptServices {
 					boolean itemsSaved = controller.sevaReceiptRepository.saveReceiptItems(conn, actualSavedId, itemsToProcess);
 					if (itemsSaved) {
 						conn.commit();
+						logger.info("Seva receipt {} committed successfully (header + {} item(s), devotee '{}', amount {}, mode {})",
+								actualSavedId, itemsToProcess.size(), devoteeName, sevaTotal, paymentMode);
 						return actualSavedId; // SUCCESS
 					} else {
 						conn.rollback();
+						logger.warn("Seva receipt {} rolled back because saving its items failed; number {} NOT consumed and will be reused by the next successful save. Devotee '{}', amount {}",
+								actualSavedId, actualSavedId, devoteeName, sevaTotal);
 						return -1; // Item save failed
 					}
 				} else {
 					conn.rollback();
+					logger.warn("Seva receipt header save failed (no number allocated); rolled back, no number consumed. Devotee '{}', amount {}",
+							devoteeName, sevaTotal);
 					return -1; // Receipt save failed
 				}
 			} catch (SQLException e) {
 				if (conn != null) {
 					try {
 						conn.rollback();
-					} catch (SQLException ex) { /* Log rollback failure */ }
+					} catch (SQLException ex) { /* Original failure is logged below */ }
 				}
-				e.printStackTrace(); // Log the error
+				if (actualSavedId > 0) {
+					logger.error("Seva receipt save FAILED after number {} was allocated; transaction rolled back, number {} NOT consumed and will be reused by the next successful save. Devotee '{}', amount {}, mode {}. Reason: {}",
+							actualSavedId, actualSavedId, devoteeName, sevaTotal, paymentMode, e.getMessage(), e);
+				} else {
+					logger.error("Seva receipt save FAILED before a receipt number was allocated; transaction rolled back, no number consumed. Devotee '{}', amount {}, mode {}. Reason: {}",
+							devoteeName, sevaTotal, paymentMode, e.getMessage(), e);
+				}
 				return -1;
 			} finally {
 				if (conn != null) {
@@ -138,6 +156,7 @@ public class ReceiptServices {
 						conn.close();
 					} catch (SQLException e) { /* Log connection closing failure */ }
 				}
+			}
 			}
 		};
 

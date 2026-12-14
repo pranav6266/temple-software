@@ -32,33 +32,75 @@ public class InKindDonationRepository {
 		return 0;
 	}
 
+	// Receipt numbers are allocated explicitly as MAX(id)+1 serialized by
+	// DatabaseManager.RECEIPT_SAVE_LOCK held across allocation through commit inside this save's own transaction, NOT from the identity
+	// sequence, so a failed save consumes no number (see SevaReceiptRepository).
+	private static int allocateNextReceiptNumber(Connection conn, String table, String column) throws SQLException {
+		// No LOCK TABLE: H2 2.x removed that syntax. Callers serialize the whole
+		// save (allocation through commit) on DatabaseManager.RECEIPT_SAVE_LOCK.
+		try (Statement stmt = conn.createStatement();
+		     ResultSet rs = stmt.executeQuery("SELECT COALESCE(MAX(" + column + "), 0) + 1 FROM " + table)) {
+			rs.next();
+			return rs.getInt(1);
+		}
+	}
+
 	public int saveInKindDonation(InKindDonation donation) {
-		String sql = "INSERT INTO InKindDonations (devotee_name, phone_number, address, pan_number, rashi, nakshatra, donation_date, item_description) " +
-				"VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
-		try (Connection conn = getConnection();
-		     PreparedStatement pstmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+		synchronized (DatabaseManager.RECEIPT_SAVE_LOCK) {
+			return saveInKindDonationTx(donation);
+		}
+	}
 
-			pstmt.setString(1, donation.getDevoteeName());
-			pstmt.setString(2, donation.getPhoneNumber());
-			pstmt.setString(3, donation.getAddress());
-			pstmt.setString(4, donation.getPanNumber());
-			pstmt.setString(5, donation.getRashi());
-			pstmt.setString(6, donation.getNakshatra());
-			pstmt.setDate(7, Date.valueOf(donation.getDonationDate()));
-			pstmt.setString(8, donation.getItemDescription());
+	private int saveInKindDonationTx(InKindDonation donation) {
+		String sql = "INSERT INTO InKindDonations (in_kind_receipt_id, devotee_name, phone_number, address, pan_number, rashi, nakshatra, donation_date, item_description) " +
+				"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+		Connection conn = null;
+		int receiptNumber = -1;
+		try {
+			conn = getConnection();
+			conn.setAutoCommit(false);
+			receiptNumber = allocateNextReceiptNumber(conn, "InKindDonations", "in_kind_receipt_id");
+			logger.info("In-Kind Donation receipt number {} allocated (MAX+1, serialized by RECEIPT_SAVE_LOCK); saving for devotee '{}'",
+					receiptNumber, donation.getDevoteeName());
+			try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
+				pstmt.setInt(1, receiptNumber);
+				pstmt.setString(2, donation.getDevoteeName());
+				pstmt.setString(3, donation.getPhoneNumber());
+				pstmt.setString(4, donation.getAddress());
+				pstmt.setString(5, donation.getPanNumber());
+				pstmt.setString(6, donation.getRashi());
+				pstmt.setString(7, donation.getNakshatra());
+				pstmt.setDate(8, Date.valueOf(donation.getDonationDate()));
+				pstmt.setString(9, donation.getItemDescription());
 
-			int affectedRows = pstmt.executeUpdate();
-			if (affectedRows > 0) {
-				try (ResultSet generatedKeys = pstmt.getGeneratedKeys()) {
-					if (generatedKeys.next()) {
-						return generatedKeys.getInt(1); // Return the generated ID
-					}
+				int affectedRows = pstmt.executeUpdate();
+				if (affectedRows > 0) {
+					conn.commit();
+					logger.info("In-Kind Donation receipt {} committed successfully", receiptNumber);
+					return receiptNumber;
 				}
+				conn.rollback();
+				logger.warn("In-Kind Donation insert for receipt number {} affected 0 rows; rolled back, number {} NOT consumed and will be reused by the next successful save",
+						receiptNumber, receiptNumber);
+				return -1;
 			}
-			return -1; // Return -1 if save failed to get ID
 		} catch (SQLException e) {
-			logger.error("Error saving in-kind donation to database", e);
-			return -1; // Return -1 on error
+			if (conn != null) {
+				try { conn.rollback(); } catch (SQLException ex) { /* Original failure is logged below */ }
+			}
+			if (receiptNumber > 0) {
+				logger.error("In-Kind Donation save FAILED (number {} had been allocated); transaction rolled back, number {} NOT consumed and will be reused by the next successful save. Devotee '{}'. Reason: {}",
+						receiptNumber, receiptNumber, donation.getDevoteeName(), e.getMessage(), e);
+			} else {
+				logger.error("In-Kind Donation save FAILED before a receipt number was allocated; no number consumed. Devotee '{}'. Reason: {}",
+						donation.getDevoteeName(), e.getMessage(), e);
+			}
+			return -1;
+		} finally {
+			if (conn != null) {
+				try { conn.setAutoCommit(true); } catch (SQLException e) { /* Pool reset will handle on close */ }
+				try { conn.close(); } catch (SQLException e) { /* Nothing useful left to do */ }
+			}
 		}
 	}
 
