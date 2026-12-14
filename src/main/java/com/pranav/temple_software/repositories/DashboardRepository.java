@@ -1,6 +1,7 @@
 package com.pranav.temple_software.repositories;
 
 import com.pranav.temple_software.models.DashboardStats;
+import com.pranav.temple_software.models.PoojaDevoteeDetail;
 import com.pranav.temple_software.utils.DatabaseManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -293,6 +294,241 @@ public class DashboardRepository {
 			logger.error("Error fetching Vishesha Pooja statistics", e);
 		}
 		return stats;
+	}
+
+	// ---- Devotee drill-down queries (Dashboard "View Devotees") ----
+	// Each mirrors its statistics query above exactly (same joins, exclusions,
+	// date column and filters), returning the individual devotee rows behind a
+	// clicked Dashboard row. Invariant: SUM(quantity) = total_count and
+	// SUM(poojaAmount) = total_amount of that Dashboard row.
+
+	private static LocalDate toLocalDate(Date sqlDate) {
+		return sqlDate == null ? null : sqlDate.toLocalDate();
+	}
+
+	public List<PoojaDevoteeDetail> getSevaDevoteeDetails(LocalDate fromDate, LocalDate toDate, String paymentMethod, String specificSevaId) {
+		List<PoojaDevoteeDetail> details = new ArrayList<>();
+		StringBuilder sql = new StringBuilder();
+		sql.append("SELECT r.receipt_id, r.devotee_name, r.rashi, r.nakshatra, r.seva_date, ");
+		sql.append("ri.quantity, (ri.quantity * ri.price_at_sale) AS pooja_amount, r.total_amount, r.payment_mode ");
+		sql.append("FROM Receipts r JOIN Receipt_Items ri ON r.receipt_id = ri.receipt_id ");
+		sql.append("LEFT JOIN Sevas s ON ri.seva_name = s.seva_name ");
+		sql.append("WHERE 1=1 ");
+		sql.append("AND ri.seva_name NOT IN (SELECT vishesha_pooje_name FROM VisheshaPooje) ");
+
+		List<Object> parameters = new ArrayList<>();
+		if (fromDate != null) {
+			sql.append("AND r.seva_date >= ? ");
+			parameters.add(Date.valueOf(fromDate));
+		}
+		if (toDate != null) {
+			sql.append("AND r.seva_date <= ? ");
+			parameters.add(Date.valueOf(toDate));
+		}
+		if (paymentMethod != null && !paymentMethod.equals("All")) {
+			sql.append("AND r.payment_mode = ? ");
+			parameters.add(paymentMethod);
+		}
+		if (specificSevaId != null && !specificSevaId.isEmpty()) {
+			sql.append("AND s.seva_id = ? ");
+			parameters.add(specificSevaId);
+		}
+		sql.append("ORDER BY r.receipt_id");
+
+		try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql.toString())) {
+			for (int i = 0; i < parameters.size(); i++) {
+				pstmt.setObject(i + 1, parameters.get(i));
+			}
+			ResultSet rs = pstmt.executeQuery();
+			while (rs.next()) {
+				details.add(new PoojaDevoteeDetail(
+						rs.getInt("receipt_id"), rs.getString("devotee_name"), rs.getString("rashi"),
+						rs.getString("nakshatra"), toLocalDate(rs.getDate("seva_date")), rs.getInt("quantity"),
+						rs.getDouble("pooja_amount"), rs.getDouble("total_amount"), rs.getString("payment_mode")));
+			}
+		} catch (SQLException e) {
+			logger.error("Error fetching seva devotee details", e);
+		}
+		return details;
+	}
+
+	public List<PoojaDevoteeDetail> getVisheshaPoojaDevoteeDetails(LocalDate fromDate, LocalDate toDate, String paymentMethod, String specificVisheshaPoojaId) {
+		List<PoojaDevoteeDetail> details = new ArrayList<>();
+		StringBuilder sql = new StringBuilder();
+		sql.append("SELECT r.receipt_id, r.devotee_name, r.rashi, r.nakshatra, r.seva_date, ");
+		sql.append("ri.quantity, (ri.quantity * ri.price_at_sale) AS pooja_amount, r.total_amount, r.payment_mode ");
+		sql.append("FROM Receipts r JOIN Receipt_Items ri ON r.receipt_id = ri.receipt_id ");
+		sql.append("JOIN VisheshaPooje vp ON ri.seva_name = vp.vishesha_pooje_name ");
+		sql.append("WHERE 1=1 ");
+
+		List<Object> parameters = new ArrayList<>();
+		if (fromDate != null) {
+			sql.append("AND r.seva_date >= ? ");
+			parameters.add(Date.valueOf(fromDate));
+		}
+		if (toDate != null) {
+			sql.append("AND r.seva_date <= ? ");
+			parameters.add(Date.valueOf(toDate));
+		}
+		if (paymentMethod != null && !paymentMethod.equals("All")) {
+			sql.append("AND r.payment_mode = ? ");
+			parameters.add(paymentMethod);
+		}
+		if (specificVisheshaPoojaId != null && !specificVisheshaPoojaId.isEmpty()) {
+			sql.append("AND vp.vishesha_pooje_id = ? ");
+			parameters.add(specificVisheshaPoojaId);
+		}
+		sql.append("ORDER BY r.receipt_id");
+
+		try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql.toString())) {
+			for (int i = 0; i < parameters.size(); i++) {
+				pstmt.setObject(i + 1, parameters.get(i));
+			}
+			ResultSet rs = pstmt.executeQuery();
+			while (rs.next()) {
+				details.add(new PoojaDevoteeDetail(
+						rs.getInt("receipt_id"), rs.getString("devotee_name"), rs.getString("rashi"),
+						rs.getString("nakshatra"), toLocalDate(rs.getDate("seva_date")), rs.getInt("quantity"),
+						rs.getDouble("pooja_amount"), rs.getDouble("total_amount"), rs.getString("payment_mode")));
+			}
+		} catch (SQLException e) {
+			logger.error("Error fetching vishesha pooja devotee details", e);
+		}
+		return details;
+	}
+
+	public List<PoojaDevoteeDetail> getDonationDevoteeDetails(LocalDate fromDate, LocalDate toDate, String paymentMethod, String specificDonationId) {
+		List<PoojaDevoteeDetail> details = new ArrayList<>();
+		StringBuilder sql = new StringBuilder();
+		sql.append("SELECT dr.donation_receipt_id AS receipt_id, dr.devotee_name, dr.rashi, dr.nakshatra, dr.seva_date, ");
+		sql.append("1 AS quantity, dr.donation_amount AS pooja_amount, dr.donation_amount AS receipt_total, dr.payment_mode ");
+		sql.append("FROM DonationReceipts dr ");
+		sql.append("JOIN Donations d ON dr.donation_name = d.donation_name ");
+		sql.append("WHERE 1=1 ");
+
+		List<Object> parameters = new ArrayList<>();
+		if (fromDate != null) {
+			sql.append("AND dr.seva_date >= ? ");
+			parameters.add(Date.valueOf(fromDate));
+		}
+		if (toDate != null) {
+			sql.append("AND dr.seva_date <= ? ");
+			parameters.add(Date.valueOf(toDate));
+		}
+		if (paymentMethod != null && !paymentMethod.equals("All")) {
+			sql.append("AND dr.payment_mode = ? ");
+			parameters.add(paymentMethod);
+		}
+		if (specificDonationId != null && !specificDonationId.isEmpty()) {
+			sql.append("AND d.donation_id = ? ");
+			parameters.add(specificDonationId);
+		}
+		sql.append("ORDER BY dr.donation_receipt_id");
+
+		try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql.toString())) {
+			for (int i = 0; i < parameters.size(); i++) {
+				pstmt.setObject(i + 1, parameters.get(i));
+			}
+			ResultSet rs = pstmt.executeQuery();
+			while (rs.next()) {
+				details.add(new PoojaDevoteeDetail(
+						rs.getInt("receipt_id"), rs.getString("devotee_name"), rs.getString("rashi"),
+						rs.getString("nakshatra"), toLocalDate(rs.getDate("seva_date")), rs.getInt("quantity"),
+						rs.getDouble("pooja_amount"), rs.getDouble("receipt_total"), rs.getString("payment_mode")));
+			}
+		} catch (SQLException e) {
+			logger.error("Error fetching donation devotee details", e);
+		}
+		return details;
+	}
+
+	public List<PoojaDevoteeDetail> getKaryakramaDevoteeDetails(LocalDate fromDate, LocalDate toDate, String paymentMethod, String specificKaryakramaId) {
+		List<PoojaDevoteeDetail> details = new ArrayList<>();
+		StringBuilder sql = new StringBuilder();
+		sql.append("SELECT kr.receipt_id, kr.devotee_name, kr.rashi, kr.nakshatra, kr.receipt_date, ");
+		sql.append("1 AS quantity, kr.total_amount AS pooja_amount, kr.total_amount AS receipt_total, kr.payment_mode ");
+		sql.append("FROM KaryakramaReceipts kr ");
+		sql.append("LEFT JOIN Karyakramagalu k ON kr.karyakrama_name = k.karyakrama_name ");
+		sql.append("WHERE kr.karyakrama_name IS NOT NULL ");
+
+		List<Object> parameters = new ArrayList<>();
+		if (fromDate != null) {
+			sql.append("AND kr.receipt_date >= ? ");
+			parameters.add(Date.valueOf(fromDate));
+		}
+		if (toDate != null) {
+			sql.append("AND kr.receipt_date <= ? ");
+			parameters.add(Date.valueOf(toDate));
+		}
+		if (paymentMethod != null && !paymentMethod.equals("All")) {
+			sql.append("AND kr.payment_mode = ? ");
+			parameters.add(paymentMethod);
+		}
+		if (specificKaryakramaId != null && !specificKaryakramaId.isEmpty()) {
+			sql.append("AND k.karyakrama_id = ? ");
+			parameters.add(specificKaryakramaId);
+		}
+		sql.append("ORDER BY kr.receipt_id");
+
+		try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql.toString())) {
+			for (int i = 0; i < parameters.size(); i++) {
+				pstmt.setObject(i + 1, parameters.get(i));
+			}
+			ResultSet rs = pstmt.executeQuery();
+			while (rs.next()) {
+				details.add(new PoojaDevoteeDetail(
+						rs.getInt("receipt_id"), rs.getString("devotee_name"), rs.getString("rashi"),
+						rs.getString("nakshatra"), toLocalDate(rs.getDate("receipt_date")), rs.getInt("quantity"),
+						rs.getDouble("pooja_amount"), rs.getDouble("receipt_total"), rs.getString("payment_mode")));
+			}
+		} catch (SQLException e) {
+			logger.error("Error fetching karyakrama devotee details", e);
+		}
+		return details;
+	}
+
+	// NOTE: Shashwatha statistics group by devotee_name and ignore the payment-mode
+	// filter (getShashwathaPoojaStatistics has no payment parameter). This mirrors
+	// that exactly so detail sums reconcile with the clicked Dashboard row; the
+	// clicked row's itemName is the devotee name for this type.
+	public List<PoojaDevoteeDetail> getShashwathaPoojaDevoteeDetails(LocalDate fromDate, LocalDate toDate, String devoteeName) {
+		List<PoojaDevoteeDetail> details = new ArrayList<>();
+		StringBuilder sql = new StringBuilder();
+		sql.append("SELECT spr.receipt_id, spr.devotee_name, spr.rashi, spr.nakshatra, spr.receipt_date, ");
+		sql.append("1 AS quantity, spr.amount AS pooja_amount, spr.amount AS receipt_total, spr.payment_mode ");
+		sql.append("FROM ShashwathaPoojaReceipts spr ");
+		sql.append("WHERE 1=1 ");
+
+		List<Object> parameters = new ArrayList<>();
+		if (fromDate != null) {
+			sql.append("AND spr.receipt_date >= ? ");
+			parameters.add(Date.valueOf(fromDate));
+		}
+		if (toDate != null) {
+			sql.append("AND spr.receipt_date <= ? ");
+			parameters.add(Date.valueOf(toDate));
+		}
+		if (devoteeName != null && !devoteeName.isEmpty()) {
+			sql.append("AND spr.devotee_name = ? ");
+			parameters.add(devoteeName);
+		}
+		sql.append("ORDER BY spr.receipt_id");
+
+		try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql.toString())) {
+			for (int i = 0; i < parameters.size(); i++) {
+				pstmt.setObject(i + 1, parameters.get(i));
+			}
+			ResultSet rs = pstmt.executeQuery();
+			while (rs.next()) {
+				details.add(new PoojaDevoteeDetail(
+						rs.getInt("receipt_id"), rs.getString("devotee_name"), rs.getString("rashi"),
+						rs.getString("nakshatra"), toLocalDate(rs.getDate("receipt_date")), rs.getInt("quantity"),
+						rs.getDouble("pooja_amount"), rs.getDouble("receipt_total"), rs.getString("payment_mode")));
+			}
+		} catch (SQLException e) {
+			logger.error("Error fetching shashwatha pooja devotee details", e);
+		}
+		return details;
 	}
 
 	public List<String> getAllSevaNames() {

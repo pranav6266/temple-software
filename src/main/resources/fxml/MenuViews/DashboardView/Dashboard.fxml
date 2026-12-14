@@ -19,6 +19,7 @@
                 <Label styleClass="dashboard-title" text="ಸೇವಾ/ದೇಣಿಗೆ ಡ್ಯಾಶ್‌ಬೋರ್ಡ್" />
                 <Region HBox.hgrow="ALWAYS" />
                 <Button onAction="#openFilterWindow" styleClass="secondary-button" text="🔍 ಫಿಲ್ಟರ್" />
+                <Button fx:id="viewDevoteesButton" onAction="#handleViewDevotees" styleClass="secondary-button" text="👥 ಭಕ್ತರ ವಿವರ" disable="true" />
                 <Button onAction="#handleExportToExcel" styleClass="secondary-button" text="📋 ಎಕ್ಸೆಲ್‌ಗೆ ರಫ್ತು ಮಾಡಿ" />
             <VBox.margin>
                <Insets left="20.0" right="20.0" top="15.0" />
