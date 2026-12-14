@@ -31,35 +31,76 @@ public class ShashwathaPoojaRepository {
 		return 0;
 	}
 
-	public int saveShashwathaPooja(ShashwathaPoojaReceipt receipt) {
-		String sql = "INSERT INTO ShashwathaPoojaReceipts (devotee_name, phone_number, address, pan_number, rashi, nakshatra, receipt_date, pooja_date, amount, payment_mode) " +
-				"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-		int generatedId = -1;
-		try (Connection conn = getConnection();
-		     PreparedStatement pstmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+	// Receipt numbers are allocated explicitly as MAX(id)+1 serialized by
+	// DatabaseManager.RECEIPT_SAVE_LOCK held across allocation through commit inside this save's own transaction, NOT from the identity
+	// sequence, so a failed save consumes no number (see SevaReceiptRepository).
+	private static int allocateNextReceiptNumber(Connection conn, String table, String column) throws SQLException {
+		// No LOCK TABLE: H2 2.x removed that syntax. Callers serialize the whole
+		// save (allocation through commit) on DatabaseManager.RECEIPT_SAVE_LOCK.
+		try (Statement stmt = conn.createStatement();
+		     ResultSet rs = stmt.executeQuery("SELECT COALESCE(MAX(" + column + "), 0) + 1 FROM " + table)) {
+			rs.next();
+			return rs.getInt(1);
+		}
+	}
 
-			pstmt.setString(1, receipt.getDevoteeName());
-			pstmt.setString(2, receipt.getPhoneNumber());
-			pstmt.setString(3, receipt.getAddress());
-			pstmt.setString(4, receipt.getPanNumber());
-			pstmt.setString(5, receipt.getRashi());
-			pstmt.setString(6, receipt.getNakshatra());
-			pstmt.setDate(7, Date.valueOf(receipt.getReceiptDate()));
-			pstmt.setString(8, receipt.getPoojaDate());
-			pstmt.setDouble(9, receipt.getAmount());
-			pstmt.setString(10, receipt.getPaymentMode());
-			int affectedRows = pstmt.executeUpdate();
-			if (affectedRows > 0) {
-				try (ResultSet generatedKeys = pstmt.getGeneratedKeys()) {
-					if (generatedKeys.next()) {
-						generatedId = generatedKeys.getInt(1);
-					}
+	public int saveShashwathaPooja(ShashwathaPoojaReceipt receipt) {
+		synchronized (DatabaseManager.RECEIPT_SAVE_LOCK) {
+			return saveShashwathaPoojaTx(receipt);
+		}
+	}
+
+	private int saveShashwathaPoojaTx(ShashwathaPoojaReceipt receipt) {
+		String sql = "INSERT INTO ShashwathaPoojaReceipts (receipt_id, devotee_name, phone_number, address, pan_number, rashi, nakshatra, receipt_date, pooja_date, amount, payment_mode) " +
+				"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+		Connection conn = null;
+		int receiptNumber = -1;
+		try {
+			conn = getConnection();
+			conn.setAutoCommit(false);
+			receiptNumber = allocateNextReceiptNumber(conn, "ShashwathaPoojaReceipts", "receipt_id");
+			logger.info("Shashwatha Pooja receipt number {} allocated (MAX+1, serialized by RECEIPT_SAVE_LOCK); saving for devotee '{}', amount {}, mode {}",
+					receiptNumber, receipt.getDevoteeName(), receipt.getAmount(), receipt.getPaymentMode());
+			try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
+				pstmt.setInt(1, receiptNumber);
+				pstmt.setString(2, receipt.getDevoteeName());
+				pstmt.setString(3, receipt.getPhoneNumber());
+				pstmt.setString(4, receipt.getAddress());
+				pstmt.setString(5, receipt.getPanNumber());
+				pstmt.setString(6, receipt.getRashi());
+				pstmt.setString(7, receipt.getNakshatra());
+				pstmt.setDate(8, Date.valueOf(receipt.getReceiptDate()));
+				pstmt.setString(9, receipt.getPoojaDate());
+				pstmt.setDouble(10, receipt.getAmount());
+				pstmt.setString(11, receipt.getPaymentMode());
+				int affectedRows = pstmt.executeUpdate();
+				if (affectedRows > 0) {
+					conn.commit();
+					logger.info("Shashwatha Pooja receipt {} committed successfully", receiptNumber);
+					return receiptNumber;
 				}
+				conn.rollback();
+				logger.warn("Shashwatha Pooja insert for receipt number {} affected 0 rows; rolled back, number {} NOT consumed and will be reused by the next successful save",
+						receiptNumber, receiptNumber);
+				return -1;
 			}
-			return generatedId;
 		} catch (SQLException e) {
-			logger.error("Error saving Shashwatha Pooja to database", e);
+			if (conn != null) {
+				try { conn.rollback(); } catch (SQLException ex) { /* Original failure is logged below */ }
+			}
+			if (receiptNumber > 0) {
+				logger.error("Shashwatha Pooja save FAILED (number {} had been allocated); transaction rolled back, number {} NOT consumed and will be reused by the next successful save. Devotee '{}', amount {}, mode {}. Reason: {}",
+						receiptNumber, receiptNumber, receipt.getDevoteeName(), receipt.getAmount(), receipt.getPaymentMode(), e.getMessage(), e);
+			} else {
+				logger.error("Shashwatha Pooja save FAILED before a receipt number was allocated; no number consumed. Devotee '{}', amount {}, mode {}. Reason: {}",
+						receipt.getDevoteeName(), receipt.getAmount(), receipt.getPaymentMode(), e.getMessage(), e);
+			}
 			return -1;
+		} finally {
+			if (conn != null) {
+				try { conn.setAutoCommit(true); } catch (SQLException e) { /* Pool reset will handle on close */ }
+				try { conn.close(); } catch (SQLException e) { /* Nothing useful left to do */ }
+			}
 		}
 	}
 

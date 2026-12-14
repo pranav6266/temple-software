@@ -6,6 +6,8 @@ import com.pranav.temple_software.repositories.KaryakramaRepository;
 import com.pranav.temple_software.repositories.OthersRepository;
 import com.pranav.temple_software.utils.DatabaseManager;
 import com.pranav.temple_software.utils.ReceiptPrinter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -24,6 +26,8 @@ import java.util.List;
 import java.util.Map;
 
 public class KaryakramaController {
+
+	private static final Logger logger = LoggerFactory.getLogger(KaryakramaController.class);
 
 	@FXML private TextField devoteeNameField;
 	@FXML private TextField contactField;
@@ -233,6 +237,9 @@ public class KaryakramaController {
 
 		// 2. Define Lazy Save Action
 		java.util.function.Supplier<Integer> lazySaveAction = () -> {
+			// Hold the save lock across allocation through commit so the explicit
+			// MAX+1 number cannot race another save (the repository re-enters it).
+			synchronized (DatabaseManager.RECEIPT_SAVE_LOCK) {
 			int actualSavedId = -1;
 			Connection conn = null;
 			try {
@@ -245,25 +252,41 @@ public class KaryakramaController {
 					boolean itemsSaved = receiptRepository.saveReceiptItems(conn, actualSavedId, tempReceiptData.getSevas());
 					if (itemsSaved) {
 						conn.commit();
+						logger.info("Karyakrama receipt {} committed successfully (header + {} item(s), devotee '{}', karyakrama '{}', amount {}, mode {})",
+								actualSavedId, tempReceiptData.getSevas().size(), tempReceiptData.getDevoteeName(),
+								tempReceiptData.getKaryakramaName(), tempReceiptData.getTotalAmount(), tempReceiptData.getPaymentMode());
 						return actualSavedId;
 					} else {
 						conn.rollback();
+						logger.warn("Karyakrama receipt {} rolled back because saving its items failed; number {} NOT consumed and will be reused by the next successful save. Devotee '{}', amount {}",
+								actualSavedId, actualSavedId, tempReceiptData.getDevoteeName(), tempReceiptData.getTotalAmount());
 						return -1;
 					}
 				} else {
 					conn.rollback();
+					logger.warn("Karyakrama receipt header save failed (no number allocated); rolled back, no number consumed. Devotee '{}', amount {}",
+							tempReceiptData.getDevoteeName(), tempReceiptData.getTotalAmount());
 					return -1;
 				}
 			} catch (SQLException e) {
 				if (conn != null) {
-					try { conn.rollback(); } catch (SQLException ex) { /* Log error */ }
+					try { conn.rollback(); } catch (SQLException ex) { /* Original failure is logged below */ }
 				}
-				e.printStackTrace();
+				if (actualSavedId > 0) {
+					logger.error("Karyakrama receipt save FAILED after number {} was allocated; transaction rolled back, number {} NOT consumed and will be reused by the next successful save. Devotee '{}', karyakrama '{}', amount {}, mode {}. Reason: {}",
+							actualSavedId, actualSavedId, tempReceiptData.getDevoteeName(), tempReceiptData.getKaryakramaName(),
+							tempReceiptData.getTotalAmount(), tempReceiptData.getPaymentMode(), e.getMessage(), e);
+				} else {
+					logger.error("Karyakrama receipt save FAILED before a receipt number was allocated; transaction rolled back, no number consumed. Devotee '{}', karyakrama '{}', amount {}, mode {}. Reason: {}",
+							tempReceiptData.getDevoteeName(), tempReceiptData.getKaryakramaName(),
+							tempReceiptData.getTotalAmount(), tempReceiptData.getPaymentMode(), e.getMessage(), e);
+				}
 				return -1;
 			} finally {
 				if (conn != null) {
 					try { conn.close(); } catch (SQLException e) { /* Log error */ }
 				}
+			}
 			}
 		};
 

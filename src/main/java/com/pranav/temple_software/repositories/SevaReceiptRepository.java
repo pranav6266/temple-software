@@ -33,33 +33,57 @@ public class SevaReceiptRepository {
 		return 0;
 	}
 
+	// Receipt numbers are allocated explicitly as MAX(id)+1 serialized by
+	// DatabaseManager.RECEIPT_SAVE_LOCK held across allocation through commit inside the caller's transaction, NOT from the identity sequence.
+	// A rolled-back or crashed save therefore consumes no number: the next save
+	// recomputes the same MAX+1. (Identity allocation burns the value on rollback.)
+	private static int allocateNextReceiptNumber(Connection conn, String table, String column) throws SQLException {
+		// No LOCK TABLE: H2 2.x removed that syntax. Callers serialize the whole
+		// save (allocation through commit) on DatabaseManager.RECEIPT_SAVE_LOCK.
+		try (Statement stmt = conn.createStatement();
+		     ResultSet rs = stmt.executeQuery("SELECT COALESCE(MAX(" + column + "), 0) + 1 FROM " + table)) {
+			rs.next();
+			return rs.getInt(1);
+		}
+	}
+
 	public int saveReceipt(Connection conn, String name, String phone, String address, String panNumber, String rashi, String nakshatra, LocalDate date,
 	                       double total, String paymentMode) throws SQLException {
-		String sql = "INSERT INTO Receipts (devotee_name, phone_number, address, pan_number, rashi, nakshatra, " +
-				"seva_date, total_amount, payment_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
-		int generatedId = -1;
+		// Serialize allocation+header insert. The caller holds the same lock across
+		// items+commit as well (reentrant for this thread); see ReceiptServices.
+		synchronized (DatabaseManager.RECEIPT_SAVE_LOCK) {
+			return saveReceiptTx(conn, name, phone, address, panNumber, rashi, nakshatra, date, total, paymentMode);
+		}
+	}
 
-		try (PreparedStatement pstmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-			pstmt.setString(1, name);
-			pstmt.setString(2, phone);
-			pstmt.setString(3, address);
-			pstmt.setString(4, panNumber);
-			pstmt.setString(5, rashi);
-			pstmt.setString(6, nakshatra);
-			pstmt.setDate(7,Date.valueOf(date));
-			pstmt.setDouble(8, total);
-			pstmt.setString(9, paymentMode);
+	private int saveReceiptTx(Connection conn, String name, String phone, String address, String panNumber, String rashi, String nakshatra, LocalDate date,
+	                       double total, String paymentMode) throws SQLException {
+		int receiptNumber = allocateNextReceiptNumber(conn, "Receipts", "receipt_id");
+		logger.info("Seva receipt number {} allocated (MAX+1, serialized by RECEIPT_SAVE_LOCK); inserting header for devotee '{}', amount {}, mode {}",
+				receiptNumber, name, total, paymentMode);
+		String sql = "INSERT INTO Receipts (receipt_id, devotee_name, phone_number, address, pan_number, rashi, nakshatra, " +
+				"seva_date, total_amount, payment_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
+		try (PreparedStatement pstmt = conn.prepareStatement(sql)) {
+			pstmt.setInt(1, receiptNumber);
+			pstmt.setString(2, name);
+			pstmt.setString(3, phone);
+			pstmt.setString(4, address);
+			pstmt.setString(5, panNumber);
+			pstmt.setString(6, rashi);
+			pstmt.setString(7, nakshatra);
+			pstmt.setDate(8, Date.valueOf(date));
+			pstmt.setDouble(9, total);
+			pstmt.setString(10, paymentMode);
 
 			int affectedRows = pstmt.executeUpdate();
 			if (affectedRows > 0) {
-				try (ResultSet generatedKeys = pstmt.getGeneratedKeys()) {
-					if (generatedKeys.next()) {
-						generatedId = generatedKeys.getInt(1);
-					}
-				}
+				return receiptNumber;
 			}
+			logger.warn("Seva header insert for receipt number {} affected 0 rows; caller will roll back, number {} NOT consumed",
+					receiptNumber, receiptNumber);
+			return -1;
 		}
-		return generatedId;
 	}
 
 	public boolean saveReceiptItems(Connection conn, int receiptId, List<SevaEntry> sevas) throws SQLException {
